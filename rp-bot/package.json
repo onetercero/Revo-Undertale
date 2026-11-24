@@ -1,0 +1,15 @@
+{
+  "name": "rp-qte-bot",
+  "version": "1.0.0",
+  "description": "Bot de Discord que lanza quick time events de la sección RP de Creator Madness",
+  "main": "index.js",
+  "scripts": {
+    "deploy": "node deploy-commands.js",
+    "start": "node index.js"
+  },
+  "engines": { "node": ">=18" },
+  "dependencies": {
+    "discord.js": "^14.16.0",
+    "dotenv": "^16.4.5"
+  }
+}

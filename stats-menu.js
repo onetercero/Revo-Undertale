@@ -1,14 +1,8 @@
 'use strict';
 /**
- * stats-menu.js — Menú interactivo estilo Undertale (ITEM / STAT / COMBAT / CELL),
+ * stats-menu.js — Menú interactivo estilo Undertale (ITEM / STAT / COMBAT / CELL / CORRUPT),
  * habilidades (/usar), pilas de objetos (/dar), llamadas con contactos y loot.
- * Se engancha desde stats-commands.js (attach).
- *
- * Seguridad:
- *  - Un menú solo lo puede manejar quien ejecutó el comando que lo abrió.
- *  - Usar/equipar/dar/tirar objetos, usar habilidades, llamar y editar contactos:
- *    solo el dueño del personaje (si no tiene dueño, es un NPC y lo maneja el staff).
- *  - Una habilidad sobre otro personaje solo funciona si el dueño de ese personaje está en el canal.
+ * Incluye modo combate: COMBAT / ITEMS / STATUS.
  */
 const {
   SlashCommandBuilder, EmbedBuilder, AttachmentBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle,
@@ -17,11 +11,20 @@ const {
 } = require('discord.js');
 const stats = require('./stats');
 const statsImage = require('./stats-image');
+const battle = require('./stats-battle');
 const { StatsError, RULES } = stats;
+
+
+
+
 
 const EPHEMERAL = MessageFlags.Ephemeral;
 const NO_PINGS = { parse: [] };
-const COLOR = { sheet: 0xffd800, calc: 0x3498db, item: 0xe67e22, cell: 0x2ecc71, loot: 0x9b59b6, skill: 0xe91e63 };
+const COLOR = { sheet: 0xffd800, calc: 0x3498db, item: 0xe67e22, cell: 0x2ecc71, loot: 0x9b59b6, skill: 0xe91e63, corrupt: 0x8e44ad };
+
+
+
+
 
 const commandData = [
   new SlashCommandBuilder().setName('buscar').setDescription('Busca objetos tirados en este canal')
@@ -41,6 +44,10 @@ const commandData = [
     .addStringOption((o) => o.setName('personaje').setDescription('Quien da (si lo omites, el tuyo)').setAutocomplete(true)).toJSON(),
 ];
 
+
+
+
+
 // ── Utilidades ───────────────────────────────────────────────
 function isStaff(i) {
   if (i.memberPermissions?.has(PermissionFlagsBits.Administrator)) return true;
@@ -50,14 +57,25 @@ function isStaff(i) {
   return Array.isArray(roles) ? roles.includes(roleId) : roles.cache.has(roleId);
 }
 
-// Solo el dueño del personaje; si no tiene dueño (NPC), el staff.
+
+
+
+
 const canControl = (i, sheet) => (sheet.owner ? sheet.owner === i.user.id : isStaff(i));
+
+
+
+
 
 function needSheet(id) {
   const s = stats.getById(id);
   if (!s) throw new StatsError('Esa hoja ya no existe.');
   return s;
 }
+
+
+
+
 
 function sheetFor(i) {
   const q = i.options.getString('personaje');
@@ -67,6 +85,10 @@ function sheetFor(i) {
   if (!mine.length) throw new StatsError('No tienes ninguna hoja de personaje. Pídele al staff que te cree una.');
   throw new StatsError(`Tienes varios personajes (${mine.map((s) => s.name).join(', ')}). Indica cuál con la opción \`personaje\`.`);
 }
+
+
+
+
 
 async function fail(i, err) {
   if (!(err instanceof StatsError)) console.error('[stats-menu]', err);
@@ -79,11 +101,18 @@ async function fail(i, err) {
   } catch (e) { console.error('[stats-menu] no pude responder:', e.message); }
 }
 
-// Último canal donde cada usuario usó el bot (en memoria): ahí le llegan las llamadas.
+
+
+
+
 const lastChannel = new Map();
 function touch(i) {
   if (i.user?.id && i.channelId) lastChannel.set(i.user.id, i.channelId);
 }
+
+
+
+
 
 async function sendTo(client, channelId, payload) {
   try {
@@ -95,7 +124,10 @@ async function sendTo(client, channelId, payload) {
   }
 }
 
-/** ¿Puede ese usuario ver este canal? (para dar objetos o usar habilidades solo sobre quien está aquí) */
+
+
+
+
 async function userInChannel(i, userId) {
   try {
     const member = await i.guild.members.fetch(userId);
@@ -105,28 +137,46 @@ async function userInChannel(i, userId) {
   return lastChannel.get(userId) === i.channelId;
 }
 
-// ── Llamadas (en memoria: se pierden si el bot se reinicia) ──
+
+
+
+
 const calls = new Map();
 const callOf = (sheetId) => [...calls.values()].find((c) => c.a === sheetId || c.b === sheetId) || null;
 const newCallId = () => Math.random().toString(36).slice(2, 8);
 const channelsOf = (call, except) => [...new Set([call.chA, call.chB])].filter((c) => c !== except);
 const cid = (...parts) => parts.join('|');
 
-// Quién habla en la llamada: el dueño de A o B (o el staff si el personaje es un NPC).
+
+
+
+
 function speakerFor(call, i) {
   const sheets = [stats.getById(call.a), stats.getById(call.b)].filter(Boolean);
   return sheets.find((s) => canControl(i, s)) || null;
 }
+
+
+
+
 
 function findCallFor(i) {
   for (const c of calls.values()) if (c.state === 'active' && speakerFor(c, i)) return c;
   return null;
 }
 
+
+
+
+
 function endCall(call) {
   clearTimeout(call.timer);
   calls.delete(call.id);
 }
+
+
+
+
 
 function cleanSpeech(raw) {
   const text = String(raw ?? '').replace(/\s+/g, ' ').replace(/`/g, "'").trim();
@@ -134,6 +184,10 @@ function cleanSpeech(raw) {
   if (text.length > 300) throw new StatsError('Máximo 300 caracteres.');
   return text;
 }
+
+
+
+
 
 function textboxPayload(speaker, text) {
   const content = `📞 **${speaker.name}**`;
@@ -143,8 +197,10 @@ function textboxPayload(speaker, text) {
   return { content: `${content}\n\`\`\`\n* ${text}\n\`\`\``, allowedMentions: NO_PINGS };
 }
 
-// ── Habilidades: objetivo y mensaje ──────────────────────────
-/** Resuelve el objetivo de una habilidad y comprueba que su dueño esté en el canal. */
+
+
+
+
 async function resolveTarget(i, sheet, ab, query) {
   const scope = ab.scope || 'self';
   const q = String(query ?? '').trim();
@@ -158,22 +214,24 @@ async function resolveTarget(i, sheet, ab, query) {
   return target;
 }
 
-/**
- * Mensaje de "X usó Y!": sustituye al menú (solo la imagen del cuadro de diálogo).
- * El texto se puede editar por habilidad con /habilidad editar mensaje:... ({personaje}, {habilidad}, {objetivo}).
- */
+
+
+
+
 function abilityPayload(sheet, r) {
   const line = stats.abilityMessage(sheet, r.ab, r.target);
   const extra = [];
   if (r.paid) extra.push(r.paid);
   if (r.gained) extra.push(r.gained);
-  if (r.ab.cd) extra.push(`CD ${r.ab.cd} min`);
-  if (r.ab.boost) extra.push(`efecto${r.ab.boost.minutes ? ` ${r.ab.boost.minutes} min` : ' activo'}${r.target.id !== sheet.id ? ` en ${r.target.name}` : ''}`);
+  if (r.ab.cd) extra.push(`CD ${Math.max(0, r.ab.cd - (r.ab.upgrades?.cdReduce || 0))} turno(s)`);
+  if (r.ab.boost) {
+    const turns = (r.ab.boost.turns || 0) + (r.ab.upgrades?.buffTurns || 0);
+    extra.push(`efecto${turns ? ` ${turns} turno(s)` : ' activo'}${r.target.id !== sheet.id ? ` en ${r.target.name}` : ''}`);
+  }
   const ping = r.target.id !== sheet.id && r.target.owner ? `<@${r.target.owner}> ` : '';
   const note = `${ping}${extra.length ? `-# ${extra.join(' · ')}` : ''}`.trim();
   const p = { content: note, embeds: [], components: [], files: [], allowedMentions: ping ? { users: [r.target.owner] } : NO_PINGS };
   if (statsImage.available()) {
-    // nombre único para que Discord no reutilice la imagen del menú
     p.files.push(new AttachmentBuilder(statsImage.renderTextbox(line), { name: `skill-${Date.now()}.png` }));
   } else {
     p.content = `\`\`\`\n* ${line}\n\`\`\`${note ? `\n${note}` : ''}`;
@@ -181,7 +239,10 @@ function abilityPayload(sheet, r) {
   return p;
 }
 
-/** Responde en el canal de quien habla y reenvía el texto al canal del otro lado. */
+
+
+
+
 async function speak(i, call, raw) {
   const speaker = speakerFor(call, i);
   if (!speaker) throw new StatsError('No participas en esta llamada.');
@@ -190,12 +251,20 @@ async function speak(i, call, raw) {
   for (const ch of channelsOf(call, i.channelId)) await sendTo(i.client, ch, textboxPayload(speaker, text));
 }
 
+
+
+
+
 function callButtons(call) {
   return new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId(cid('call', 'talk', call.id)).setLabel('Hablar').setEmoji('💬').setStyle(ButtonStyle.Primary),
     new ButtonBuilder().setCustomId(cid('call', 'end', call.id)).setLabel('Colgar').setEmoji('📵').setStyle(ButtonStyle.Danger),
   );
 }
+
+
+
+
 
 async function startCall(i, A, phone) {
   if (!canControl(i, A)) throw new StatsError('Solo el dueño del personaje puede llamar con él.');
@@ -208,12 +277,24 @@ async function startCall(i, A, phone) {
   if (callOf(A.id)) throw new StatsError('Ya estás en una llamada. Cuelga primero con `/colgar`.');
   if (callOf(B.id)) throw new StatsError('La línea está ocupada.');
 
+
+
+
+
   let chB = (B.owner && lastChannel.get(B.owner)) || i.channelId;
   try { await i.client.channels.fetch(chB); } catch { chB = i.channelId; }
+
+
+
+
 
   const call = { id: newCallId(), a: A.id, b: B.id, chA: i.channelId, chB, state: 'ringing', timer: null, ring: null };
   calls.set(call.id, call);
   await i.reply({ content: `📞 Llamando a **${B.name}**…${chB !== i.channelId ? ' (el aviso le llegó donde estaba jugando)' : ''}`, allowedMentions: NO_PINGS });
+
+
+
+
 
   const row = new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId(cid('call', 'acc', call.id)).setLabel('Contestar').setEmoji('📞').setStyle(ButtonStyle.Success),
@@ -240,9 +321,118 @@ async function startCall(i, A, phone) {
   }, 60 * 1000);
 }
 
+
+
+
+
+// ── Modo combate ─────────────────────────────────────────────
+function fightOf(sheet) {
+  return sheet.fightChannelId ? stats.getFight(sheet.fightChannelId) : null;
+}
+
+
+function combatMenuPayload(sheet, page, opts = {}) {
+  const userId = opts.userId;
+  const tabs = ['combat', 'items', 'status'];
+  const current = tabs.includes(page) ? page : 'combat';
+
+
+
+
+  const p = {
+    content: opts.note || '',
+    embeds: [],
+    files: [],
+    components: [],
+    allowedMentions: opts.ping ? { users: [opts.ping] } : NO_PINGS,
+  };
+
+
+
+
+  const row = new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId(cid('m', 'cnav', sheet.id, userId, 'combat')).setLabel('COMBAT').setStyle(current === 'combat' ? ButtonStyle.Primary : ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId(cid('m', 'cnav', sheet.id, userId, 'items')).setLabel('ITEMS').setStyle(current === 'items' ? ButtonStyle.Primary : ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId(cid('m', 'cnav', sheet.id, userId, 'status')).setLabel('STATUS').setStyle(current === 'status' ? ButtonStyle.Primary : ButtonStyle.Secondary),
+  );
+
+
+
+
+  p.components.push(row);
+
+
+
+
+  if (current === 'combat') {
+    const fight = fightOf(sheet);
+    const lines = [
+      `* DAMAGE: ${stats.damageOut(sheet)}`,
+      `* REDUCE: -${stats.reduction(sheet)}`,
+    ];
+    if ((sheet.style || 'undertale') === 'deltarune') {
+      const tp = Math.max(0, Math.min(100, fight?.tp?.[sheet.id] || 0));
+      lines.push(`* TP: ${tp}%`);
+    }
+    const text = lines.join('\n');
+
+
+
+
+    if (statsImage.available()) {
+      p.files.push(new AttachmentBuilder(statsImage.renderTextbox(text), { name: 'combat.png' }));
+    } else {
+      p.content += `\n\`\`\`\n${text}\n\`\`\``;
+    }
+  }
+
+
+
+
+  if (current === 'items') {
+    const items = sheet.items;
+    const text = items.length
+      ? items.map((it, n) => `* ${n + 1}. ${it.name}${stats.qtyOf(it) > 1 ? ` x${stats.qtyOf(it)}` : ''}`).join('\n')
+      : '* No tienes objetos.';
+
+
+
+
+    if (statsImage.available()) {
+      p.files.push(new AttachmentBuilder(statsImage.renderTextbox(text), { name: 'items.png' }));
+    } else {
+      p.content += `\n\`\`\`\n${text}\n\`\`\``;
+    }
+  }
+
+
+
+
+  if (current === 'status') {
+    const fight = fightOf(sheet);
+    if (fight && statsImage.available()) {
+      p.files.push(new AttachmentBuilder(statsImage.renderStatus(fight, sheet), { name: 'status.png' }));
+    } else {
+      const text = fight ? battle.statusLines(fight, sheet) : '* No estás en una batalla activa.';
+      if (statsImage.available()) {
+        p.files.push(new AttachmentBuilder(statsImage.renderTextbox(text), { name: 'status.png' }));
+      } else {
+        p.content += `\n\`\`\`\n${text}\n\`\`\``;
+      }
+    }
+  }
+
+
+
+
+  return p;
+}
+
+
+
+
+
 // ── Páginas del menú ─────────────────────────────────────────
-// STAT: fuera de STAT te lleva a STAT; dentro, alterna entre la página 1 y la 2.
-// COMBAT: fuera te lleva a la página 1; dentro, pasa a la siguiente página de habilidades.
 function navRow(sheet, userId, page, sub, calcPages) {
   const onStat = page === 'stat' || page === 'stat2';
   const onCalc = page === 'calc';
@@ -252,14 +442,27 @@ function navRow(sheet, userId, page, sub, calcPages) {
     .setCustomId(cid('m', 'nav', sheet.id, userId, target))
     .setLabel(label)
     .setStyle(active ? ButtonStyle.Primary : ButtonStyle.Secondary);
+
+
+
+
   const row = new ActionRowBuilder().addComponents(
     mk('item', 'ITEM', page === 'item'),
     mk(statTarget, onStat ? `STAT ${page === 'stat' ? '1/2' : '2/2'}` : 'STAT', onStat),
     mk(calcTarget, onCalc && calcPages > 1 ? `COMBAT ${sub + 1}/${calcPages}` : 'COMBAT', onCalc),
   );
+
+
+
+
   if (stats.hasCell(sheet)) row.addComponents(mk('cell', 'CELL', page === 'cell'));
+  row.addComponents(mk('corrupt', 'CORRUPT', page === 'corrupt'));
   return row;
 }
+
+
+
+
 
 function itemLabel(it) {
   const eq = [];
@@ -269,10 +472,24 @@ function itemLabel(it) {
   return `${it.equipped ? '✅ ' : ''}${it.name}${q > 1 ? ` x${q}` : ''}${it.slot ? ` [${RULES.SLOTS[it.slot]}${eq.length ? ' ' + eq.join(' ') : ''}]` : ''}${it.heal ? ` (+${it.heal} HP)` : ''}${it.unlock ? ` 🔓 ${RULES.UNLOCKS[it.unlock]}` : ''}${it.desc ? `\n   ↳ ${it.desc}` : ''}`;
 }
 
+
+
+
+
 const usableAbilities = (sheet) => stats.orderedAbilities(sheet).filter((a) => a.kind === 'active').slice(0, 25);
 
-/** page: 'stat' | 'stat2' | 'calc' | 'item' | 'cell'. opts: { userId, note, sel, sub, absel, ping } */
+
+
+
+
 function menuPayload(sheet, page, opts = {}) {
+  if (sheet.state === 'fight') {
+    return combatMenuPayload(sheet, page, opts);
+  }
+
+
+
+
   const userId = opts.userId;
   const cellOn = stats.hasCell(sheet);
   if (page === 'cell' && !cellOn) page = 'stat';
@@ -282,19 +499,49 @@ function menuPayload(sheet, page, opts = {}) {
   const status = call ? (call.state === 'ringing' ? `CALLING ${other?.name}...` : `ON CALL: ${other?.name}`) : null;
   if (page === 'cell') stats.ensurePhone(sheet);
 
+
+
+
+
   const useImg = statsImage.available();
   const calcPages = useImg ? statsImage.combatPageCount(sheet) : 1;
   const sub = Math.max(0, Math.min(Number(opts.sub) || 0, calcPages - 1));
 
+
+
+
+
+  // Efectos de la batalla activa, para mostrarlos en STAT.
+  const fight = fightOf(sheet);
+  const effects = (fight?.effects?.[sheet.id] || []).slice(0, 4);
+
+
+
+
+
   const p = { content: opts.note || '', embeds: [], files: [], components: [], allowedMentions: opts.ping ? { users: [opts.ping] } : NO_PINGS };
   if (useImg) {
-    p.files.push(new AttachmentBuilder(statsImage.renderSheetImage(sheet, { page, cell: cellOn, sel, sub, status }), { name: 'menu.png' }));
+    p.files.push(new AttachmentBuilder(statsImage.renderSheetImage(sheet, { page, cell: cellOn, sel, sub, status, effects, tp: fight?.tp?.[sheet.id] || 0 }), { name: 'menu.png' }));
   }
+
+
+
+
 
   if (page === 'stat') {
     if (!useImg) p.embeds.push(new EmbedBuilder().setColor(COLOR.sheet).setDescription('```\n' + stats.renderSheetText(sheet) + '\n```'));
   } else if (page === 'stat2') {
     if (!useImg) p.embeds.push(new EmbedBuilder().setColor(COLOR.sheet).setDescription('```\n' + stats.renderPage2Text(sheet) + '\n```'));
+  } else if (page === 'corrupt') {
+    const max = sheet.corruptedMax || RULES.DEFAULT_CORRUPTED_MAX;
+    const text = `* CORRUPTED ${sheet.corrupted}/${max}\n${stats.hpBar(sheet.corrupted, max)}`;
+
+
+
+
+    if (!useImg) {
+      p.embeds.push(new EmbedBuilder().setColor(COLOR.corrupt).setTitle(`🧿 ${sheet.name} — CORRUPTED`).setDescription('```\n' + text + '\n```'));
+    }
   } else if (page === 'calc') {
     if (!useImg) {
       const abil = stats.orderedAbilities(sheet).map((a) => {
@@ -315,9 +562,9 @@ function menuPayload(sheet, page, opts = {}) {
           .addOptions(usable.map((a) => ({ label: stats.abilityPath(sheet, a).slice(0, 100), description: (stats.abilityMeta(a) || stats.kindLabel(a)).slice(0, 100), value: a.id, default: absel?.id === a.id }))),
       ));
       if (absel) {
-        const left = stats.cdLeftMin(absel);
+        const left = stats.cdLeftTurns(absel);
         const row = new ActionRowBuilder().addComponents(
-          new ButtonBuilder().setCustomId(cid('m', 'ause', sheet.id, userId, absel.id)).setLabel(left ? `En CD (${left} min)` : stats.needsTarget(absel) ? 'Usar sobre...' : 'Usar').setStyle(ButtonStyle.Success).setDisabled(left > 0),
+          new ButtonBuilder().setCustomId(cid('m', 'ause', sheet.id, userId, absel.id)).setLabel(left ? `En CD (${left} turno(s))` : stats.needsTarget(absel) ? 'Usar sobre...' : 'Usar').setStyle(ButtonStyle.Success).setDisabled(left > 0),
         );
         if (absel.boost && stats.boostOn(absel)) {
           row.addComponents(new ButtonBuilder().setCustomId(cid('m', 'aoff', sheet.id, userId, absel.id)).setLabel('Apagar efecto').setStyle(ButtonStyle.Secondary));
@@ -374,9 +621,17 @@ function menuPayload(sheet, page, opts = {}) {
     p.components.push(row);
   }
 
+
+
+
+
   p.components.unshift(navRow(sheet, userId, page, sub, calcPages));
   return p;
 }
+
+
+
+
 
 function lootPayload(sheet, channelId, userId, note) {
   const loot = stats.listLoot(channelId);
@@ -395,7 +650,10 @@ function lootPayload(sheet, channelId, userId, note) {
   return p;
 }
 
-// ── Dar objetos a otro personaje (mismo canal) ───────────────
+
+
+
+
 async function doGive(i, from, query, destQuery, qty) {
   const dest = stats.resolve(destQuery);
   if (!dest) throw new StatsError(`No encuentro al personaje "${destQuery}". Usa \`/stats listar\`.`);
@@ -409,12 +667,35 @@ async function doGive(i, from, query, destQuery, qty) {
   return { dest, part };
 }
 
+
+
+
+
 const giveNote = (from, r) => `🎁 **${from.name}** da **${r.part.name}${stats.qtyOf(r.part) > 1 ? ` x${stats.qtyOf(r.part)}` : ''}** a **${r.dest.name}**${r.dest.owner ? ` (<@${r.dest.owner}>)` : ''}.`;
 
-// ── Componentes (botones, selects, modales) ──────────────────
+
+
+
+
 async function handleComponent(i) {
   if (!i.isButton() && !i.isStringSelectMenu() && !i.isModalSubmit()) return false;
   const [prefix, action, p1, p2, p3] = String(i.customId).split('|');
+
+
+
+
+
+  if (prefix === 'stats' && action === 'pick') {
+    const sheet = stats.getById(i.values[0]);
+    if (!sheet) throw new StatsError('Esa hoja ya no existe.');
+    await i.update(menuPayload(sheet, 'stat', { userId: i.user.id }));
+    return true;
+  }
+
+
+
+
+
   if (!['m', 'call', 'loot'].includes(prefix)) return false;
   try {
     if (prefix === 'm') await onMenu(i, action, p1, p2, p3);
@@ -426,16 +707,39 @@ async function handleComponent(i) {
   return true;
 }
 
+
+
+
+
 const modalInput = (id, label, style = TextInputStyle.Short, max = 20, required = true) =>
   new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId(id).setLabel(label).setStyle(style).setRequired(required).setMaxLength(max));
 
+
+
+
+
 const NOT_YOURS = 'Este menú lo abrió otra persona. Abre el tuyo con `/stats ver`.';
 const optQty = (v) => { const n = parseInt(String(v ?? '').trim(), 10); return Number.isFinite(n) ? n : null; };
+
+
+
+
 
 async function onMenu(i, action, sheetId, userId, arg) {
   if (i.user.id !== userId) throw new StatsError(NOT_YOURS);
   const sheet = needSheet(sheetId);
   const update = (page, o = {}) => i.update({ ...menuPayload(sheet, page, { userId, ...o }), attachments: [] });
+
+
+
+
+
+  if (action === 'cnav') {
+    return update(String(arg), {});
+  }
+
+
+
 
   if (action === 'nav') {
     const [pg, sub] = String(arg).split(':');
@@ -444,17 +748,23 @@ async function onMenu(i, action, sheetId, userId, arg) {
   if (action === 'isel') return update('item', { sel: Number(i.values[0]) });
   if (action === 'asel') return update('calc', { sub: Number(arg) || 0, absel: i.values[0] });
 
+
+
+
+
   if (!canControl(i, sheet)) throw new StatsError('Solo el dueño del personaje puede hacer eso.');
+
+
+
+
 
   if (action === 'ause') {
     const ab = stats.findAbility(sheet, arg);
     if (stats.needsTarget(ab)) {
-      // habilidad que puede afectar a otros: se pregunta el objetivo
       return i.showModal(new ModalBuilder().setCustomId(cid('m', 'usem', sheet.id, userId, ab.id)).setTitle(`Usar ${ab.name}`.slice(0, 45))
         .addComponents(modalInput('target', ab.scope === 'any' ? 'Objetivo (vacío = tú mismo)' : 'Personaje objetivo', TextInputStyle.Short, 32, ab.scope === 'other')));
     }
     const r = stats.useAbility(sheet, arg);
-    // el menú desaparece: el mensaje pasa a ser solo la imagen "X usó Y!"
     return i.update({ ...abilityPayload(sheet, r), attachments: [] });
   }
   if (action === 'usem') {
@@ -527,6 +837,10 @@ async function onMenu(i, action, sheetId, userId, arg) {
   throw new StatsError('Acción desconocida.');
 }
 
+
+
+
+
 async function onCall(i, action, p1, p2) {
   if (['dial', 'addc', 'delc'].includes(action)) {
     if (i.user.id !== p2) throw new StatsError(NOT_YOURS);
@@ -545,11 +859,19 @@ async function onCall(i, action, p1, p2) {
     return i.isFromMessage() ? i.update({ ...payload, attachments: [] }) : i.reply({ ...payload, flags: EPHEMERAL });
   }
 
+
+
+
+
   const call = calls.get(p1);
   if (!call) throw new StatsError('Esa llamada ya terminó.');
   const A = stats.getById(call.a);
   const B = stats.getById(call.b);
   if (!A || !B) { endCall(call); throw new StatsError('Una de las hojas ya no existe.'); }
+
+
+
+
 
   if (action === 'acc' || action === 'rej') {
     if (call.state !== 'ringing') throw new StatsError('Esa llamada ya no está sonando.');
@@ -569,9 +891,17 @@ async function onCall(i, action, p1, p2) {
     return;
   }
 
+
+
+
+
   if (call.state !== 'active') throw new StatsError('La llamada todavía no ha sido contestada.');
   const speaker = speakerFor(call, i);
   if (!speaker) throw new StatsError('No participas en esta llamada.');
+
+
+
+
 
   if (action === 'talk') {
     return i.showModal(new ModalBuilder().setCustomId(cid('call', 'say', call.id)).setTitle(`Hablar como ${speaker.name}`.slice(0, 45))
@@ -589,6 +919,10 @@ async function onCall(i, action, p1, p2) {
   throw new StatsError('Acción desconocida.');
 }
 
+
+
+
+
 async function onLoot(i, sheetId, userId) {
   if (!i.isStringSelectMenu()) return;
   if (i.user.id !== userId) throw new StatsError('Esta búsqueda la abrió otra persona. Usa `/buscar`.');
@@ -598,8 +932,15 @@ async function onLoot(i, sheetId, userId) {
   await i.update(lootPayload(sheet, i.channelId, userId, `✅ **${sheet.name}** recoge **${item.name}${stats.qtyOf(item) > 1 ? ` x${stats.qtyOf(item)}` : ''}**.`));
 }
 
-// ── Comandos propios ─────────────────────────────────────────
+
+
+
+
 const OWN_COMMANDS = ['buscar', 'decir', 'colgar', 'usar', 'dar'];
+
+
+
+
 
 async function autocomplete(i) {
   try {
@@ -623,10 +964,18 @@ async function autocomplete(i) {
   } catch { /* caducó */ }
 }
 
+
+
+
+
 async function handleCommand(i) {
   if (!i.isChatInputCommand() && !i.isAutocomplete()) return false;
   if (!OWN_COMMANDS.includes(i.commandName)) return false;
   if (i.isAutocomplete()) { await autocomplete(i); return true; }
+
+
+
+
 
   try {
     const name = i.commandName;
@@ -669,5 +1018,9 @@ async function handleCommand(i) {
   }
   return true;
 }
+
+
+
+
 
 module.exports = { commandData, menuPayload, handleComponent, handleCommand, touch };
